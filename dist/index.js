@@ -721,7 +721,8 @@ function downloadFromCache(cacheBase, name, skipRefs) {
 var CACHE = "https://cache.nixos.org";
 var { spawn } = process.getBuiltinModule("node:child_process");
 var { join } = process.getBuiltinModule("node:path");
-var { rm, mkdir: mkdir2, writeFile, readFile, appendFile, stat: stat2 } = process.getBuiltinModule("node:fs/promises");
+var { writeFile, readFile, appendFile, stat: stat2 } = process.getBuiltinModule("node:fs/promises");
+var { userInfo } = process.getBuiltinModule("node:os");
 async function getBootNixPath() {
   const bootstrapString = (await readFile("flake.nix", "utf-8")).match(
     /"bootstrap-lix:({(?:[^"$\\]|\$(?!\{)|\\.)*)"/
@@ -739,11 +740,28 @@ async function getBootNixPath() {
   return bootstrapJSON[currentSystem].split("/").at(-1);
 }
 var BOOT_NIX = await getBootNixPath();
-await Promise.all([
-  rm("/nix", { recursive: true, force: true }),
-  rm("/etc/nix", { recursive: true, force: true })
-]);
-await mkdir2("/etc/nix");
+{
+  const child = spawn(
+    "sudo",
+    [
+      "--preserve-env=NIX_USER",
+      "sh",
+      "-c",
+      "-i",
+      'rm -rf /nix /etc/nix && mkdir -p /nix/var/nix /etc/nix && chown -R "$NIX_USER" /nix && chown -R "$NIX_USER" /etc/nix'
+    ],
+    {
+      stdio: "inherit",
+      env: {
+        NIX_USER: userInfo().username
+      }
+    }
+  );
+  await new Promise((resolve) => child.once("close", resolve));
+  if (child.exitCode !== 0) {
+    throw new Error("failed to sudo :(");
+  }
+}
 await writeFile(
   "/etc/nix/nix.conf",
   `
@@ -756,16 +774,18 @@ trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDS
 `
 );
 var path = await downloadFromCache(CACHE, BOOT_NIX, true);
-var child = spawn(
-  join(path, "bin/nix-env"),
-  ["--log-format", "bar-with-logs", "-i", path],
-  {
-    stdio: "inherit"
+{
+  const child = spawn(
+    join(path, "bin/nix-env"),
+    ["--log-format", "bar-with-logs", "-i", path],
+    {
+      stdio: "inherit"
+    }
+  );
+  await new Promise((resolve) => child.once("close", resolve));
+  if (child.exitCode !== 0) {
+    throw new Error("nix failed to install :(");
   }
-);
-await new Promise((resolve) => child.once("close", resolve));
-if (child.exitCode !== 0) {
-  throw new Error("nix failed to install :(");
 }
 var { HOME, USER, GITHUB_PATH, GITHUB_ENV } = process.env;
 for (const file of [

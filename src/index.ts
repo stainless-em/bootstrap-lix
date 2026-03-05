@@ -4,8 +4,9 @@ import { downloadFromCache } from "./download-nar.ts";
 
 const { spawn } = process.getBuiltinModule("node:child_process");
 const { join } = process.getBuiltinModule("node:path");
-const { rm, mkdir, writeFile, readFile, appendFile, stat } =
+const { writeFile, readFile, appendFile, stat } =
   process.getBuiltinModule("node:fs/promises");
+const { userInfo } = process.getBuiltinModule("node:os");
 
 async function getBootNixPath() {
   const bootstrapString = (await readFile("flake.nix", "utf-8")).match(
@@ -29,14 +30,32 @@ async function getBootNixPath() {
 
 const BOOT_NIX = await getBootNixPath();
 
-// Clean up nix in case we failed and are retrying
-await Promise.all([
-  rm("/nix", { recursive: true, force: true }),
-  rm("/etc/nix", { recursive: true, force: true }),
-]);
+// Clean up nix in case we failed and are retrying, then recreate the directories
+// and change their ownership to the runner user.
+{
+  const child = spawn(
+    "sudo",
+    [
+      "--preserve-env=NIX_USER",
+      "sh",
+      "-c",
+      "-i",
+      'rm -rf /nix /etc/nix && mkdir -p /nix/var/nix /etc/nix && chown -R "$NIX_USER" /nix && chown -R "$NIX_USER" /etc/nix',
+    ],
+    {
+      stdio: "inherit",
+      env: {
+        NIX_USER: userInfo().username,
+      },
+    },
+  );
+  await new Promise((resolve) => child.once("close", resolve));
+  if (child.exitCode !== 0) {
+    throw new Error("failed to sudo :(");
+  }
+}
 
 // Place the Nix configuration in `/etc/nix/nix.conf`
-await mkdir("/etc/nix");
 await writeFile(
   "/etc/nix/nix.conf",
   `
@@ -54,18 +73,19 @@ ${process.env.GITHUB_ACCESS_TOKEN ? "\naccess-tokens = github.com=" + process.en
 const path = await downloadFromCache(CACHE, BOOT_NIX, true);
 
 // Setup the default Nix profile
-const child = spawn(
-  join(path, "bin/nix-env"),
-  ["--log-format", "bar-with-logs", "-i", path],
-  {
-    stdio: "inherit",
-  },
-);
-await new Promise((resolve) => child.once("close", resolve));
-if (child.exitCode !== 0) {
-  throw new Error("nix failed to install :(");
+{
+  const child = spawn(
+    join(path, "bin/nix-env"),
+    ["--log-format", "bar-with-logs", "-i", path],
+    {
+      stdio: "inherit",
+    },
+  );
+  await new Promise((resolve) => child.once("close", resolve));
+  if (child.exitCode !== 0) {
+    throw new Error("nix failed to install :(");
+  }
 }
-
 const { HOME, USER, GITHUB_PATH, GITHUB_ENV } = process.env;
 
 // Configure the shell profiles
