@@ -747,7 +747,6 @@ var BOOT_NIX = await getBootNixPath();
       "--preserve-env=NIX_USER",
       "sh",
       "-c",
-      "-i",
       'rm -rf /nix /etc/nix && mkdir -p /nix/var/nix /etc/nix && chown -R "$NIX_USER" /nix && chown -R "$NIX_USER" /etc/nix'
     ],
     {
