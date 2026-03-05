@@ -1,0 +1,6 @@
+name: Bootstrap Lix
+description: Quickly and reproducibly install Lix inside GitHub Actions by pinning static closures in your flake.nix
+
+runs:
+  using: "node24"
+  main: "dist/index.js"

@@ -1,0 +1,106 @@
+const CACHE = "https://cache.nixos.org";
+
+import { downloadFromCache } from "./download-nar.ts";
+
+const { spawn } = process.getBuiltinModule("node:child_process");
+const { join } = process.getBuiltinModule("node:path");
+const { rm, mkdir, writeFile, readFile, appendFile, stat } =
+  process.getBuiltinModule("node:fs/promises");
+
+async function getBootNixPath() {
+  const bootstrapString = (await readFile("flake.nix", "utf-8")).match(
+    /"bootstrap-lix:({(?:[^"$\\]|\$(?!\{)|\\.)*)"/,
+  );
+  if (!bootstrapString?.[1]) {
+    throw new Error("didn't find bootstrap-lix string in flake.nix");
+  }
+  const bootstrapJSON = JSON.parse(
+    bootstrapString[1].replace(
+      /\\(.)/g,
+      (_, e: string) => ({ r: "\r", n: "\n", t: "\t" })[e] ?? e,
+    ),
+  );
+  const currentSystem =
+    { arm64: "aarch64", x64: "x86_64" }[process.arch + ""] +
+    "-" +
+    process.platform;
+  return bootstrapJSON[currentSystem].split("/").at(-1);
+}
+
+const BOOT_NIX = await getBootNixPath();
+
+// Clean up nix in case we failed and are retrying
+await Promise.all([
+  rm("/nix", { recursive: true, force: true }),
+  rm("/etc/nix", { recursive: true, force: true }),
+]);
+
+// Place the Nix configuration in `/etc/nix/nix.conf`
+await mkdir("/etc/nix");
+await writeFile(
+  "/etc/nix/nix.conf",
+  `
+build-users-group =
+experimental-features = nix-command flakes
+bash-prompt-prefix = (nix:$name)\\040
+max-jobs = auto
+substituters = https://cache.nixos.org
+trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=\
+${process.env.GITHUB_ACCESS_TOKEN ? "\naccess-tokens = github.com=" + process.env.GITHUB_ACCESS_TOKEN : ""}
+`,
+);
+
+// Copy BOOT_NIX's closure from CACHE
+const path = await downloadFromCache(CACHE, BOOT_NIX, true);
+
+// Setup the default Nix profile
+const child = spawn(
+  join(path, "bin/nix-env"),
+  ["--log-format", "bar-with-logs", "-i", path],
+  {
+    stdio: "inherit",
+  },
+);
+await new Promise((resolve) => child.once("close", resolve));
+if (child.exitCode !== 0) {
+  throw new Error("nix failed to install :(");
+}
+
+const { HOME, USER, GITHUB_PATH, GITHUB_ENV } = process.env;
+
+// Configure the shell profiles
+for (const file of [
+  ".bash_profile",
+  ".bashrc",
+  ".profile",
+  ".zshenv",
+  ".zshrc",
+]) {
+  await appendFile(
+    join(HOME!, file),
+    `USER="\${USER:-"$(whoami)"}"\n` +
+      `. ~/.nix-profile/etc/profile.d/nix.sh\n`,
+  );
+}
+
+const NIX_SSL_CERT_FILE = process.env.NIX_SSL_CERT_FILE ?? "/etc/ssl/cert.pem";
+
+if (GITHUB_PATH && GITHUB_ENV) {
+  await appendFile(GITHUB_PATH, `${HOME}/.nix-profile/bin\n`);
+  await appendFile(
+    GITHUB_ENV,
+    `NIX_PROFILES=/nix/var/nix/profiles/default ${HOME}/.nix-profile\n`,
+  );
+  await appendFile(
+    GITHUB_ENV,
+    `NIX_USER_PROFILE_DIR=/nix/var/nix/profiles/per-user/${USER}\n`,
+  );
+  if (
+    await stat(NIX_SSL_CERT_FILE).then(
+      () => true,
+      () => false,
+    )
+  ) {
+    await appendFile(GITHUB_ENV, `NIX_SSL_CERT_FILE=${NIX_SSL_CERT_FILE}\n`);
+  }
+}
