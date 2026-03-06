@@ -8,6 +8,37 @@ const { writeFile, readFile, appendFile, stat } =
   process.getBuiltinModule("node:fs/promises");
 const { userInfo } = process.getBuiltinModule("node:os");
 
+async function sh(statics: TemplateStringsArray, ...rest: string[]) {
+  const interpolated = new Map();
+  for (const r of rest) {
+    if (interpolated.has(r)) continue;
+    interpolated.set(r, "INTERPOLATED_" + interpolated.size);
+  }
+  const child = spawn(
+    "sh",
+    [
+      "-c",
+      statics.reduce(
+        (acc, s, i) => acc + (i ? interpolated.get(rest[i - 1]) : "") + s,
+        "",
+      ),
+    ],
+    {
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        ...Object.fromEntries(
+          [...interpolated.entries()].map(([k, v]) => [v, k]),
+        ),
+      },
+    },
+  );
+  await new Promise((resolve) => child.once("close", resolve));
+  if (child.exitCode !== 0) {
+    throw new Error("child exited with code " + child.exitCode);
+  }
+}
+
 async function getBootNixPath() {
   const bootstrapString = (await readFile("flake.nix", "utf-8")).match(
     /"bootstrap-lix:({(?:[^"$\\]|\$(?!\{)|\\.)*)"/,
@@ -32,27 +63,15 @@ const BOOT_NIX = await getBootNixPath();
 
 // Clean up nix in case we failed and are retrying, then recreate the directories
 // and change their ownership to the runner user.
-{
-  const child = spawn(
-    "sudo",
-    [
-      "--preserve-env=NIX_USER",
-      "sh",
-      "-c",
-      'rm -rf /nix /etc/nix && mkdir -p /nix/var/nix /etc/nix && chown -R "$NIX_USER" /nix && chown -R "$NIX_USER" /etc/nix',
-    ],
-    {
-      stdio: "inherit",
-      env: {
-        NIX_USER: userInfo().username,
-      },
-    },
-  );
-  await new Promise((resolve) => child.once("close", resolve));
-  if (child.exitCode !== 0) {
-    throw new Error("failed to sudo :(");
-  }
-}
+
+const NIX_USER = userInfo().username;
+await sh`
+  sudo \
+    --preserve-env=${NIX_USER} \
+    sh \
+      -c \
+      'rm -rf /nix /etc/nix && mkdir -p /nix/var/nix /etc/nix && chown -R "$${NIX_USER}" /nix && chown -R "$${NIX_USER}" /etc/nix'
+`;
 
 // Place the Nix configuration in `/etc/nix/nix.conf`
 await writeFile(
@@ -72,19 +91,14 @@ ${process.env.GITHUB_ACCESS_TOKEN ? "\naccess-tokens = github.com=" + process.en
 const path = await downloadFromCache(CACHE, BOOT_NIX, true);
 
 // Setup the default Nix profile
-{
-  const child = spawn(
-    join(path, "bin/nix-env"),
-    ["--log-format", "bar-with-logs", "-i", path],
-    {
-      stdio: "inherit",
-    },
-  );
-  await new Promise((resolve) => child.once("close", resolve));
-  if (child.exitCode !== 0) {
-    throw new Error("nix failed to install :(");
-  }
-}
+const lixFromFlake =
+  "_: let lock = builtins.fromJSON (builtins.readFile ./flake.lock); in (import ((builtins.fetchTree lock.nodes.${lock.nodes.root.inputs.nixpkgs}.locked).outPath) {}).lix";
+await sh`
+  "$${join(path, "bin/nix-env")}" \
+    --log-format bar-with-logs \
+    -i \
+    -E "$${lixFromFlake}"
+`;
 const { HOME, USER, GITHUB_PATH, GITHUB_ENV } = process.env;
 
 // Configure the shell profiles
