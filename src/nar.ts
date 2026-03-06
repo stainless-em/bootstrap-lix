@@ -269,11 +269,11 @@ const resolveSync: <T>(value: T) => MaybePromise<T> = <T>(value: T) => {
 };
 
 export async function* readNar(
-  buf: Response,
+  buf: ReadableStream<Uint8Array>,
   prefix: string,
 ): AsyncGenerator<NARNode> {
   let buffer: Uint8Array | undefined;
-  let streamReader = buf.body!.getReader();
+  let streamReader = buf.getReader();
   let reading = "";
 
   // ── Concurrency guard ─────────────────────────────────────────────────────────
