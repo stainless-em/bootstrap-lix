@@ -52,7 +52,7 @@ function* narReadPairs(
   const promise = narExpectString(reader, "(");
   if (!promise.sync) yield promise;
   while (true) {
-    let k;
+    let k: string | undefined;
     const promise = narReadString(reader).then((v) => {
       k = v;
     });
@@ -269,11 +269,11 @@ const resolveSync: <T>(value: T) => MaybePromise<T> = <T>(value: T) => {
 };
 
 export async function* readNar(
-  buf: Response,
+  buf: ReadableStream<Uint8Array>,
   prefix: string,
 ): AsyncGenerator<NARNode> {
   let buffer: Uint8Array | undefined;
-  let streamReader = buf.body!.getReader();
+  let streamReader = buf.getReader();
   let reading = "";
 
   // ── Concurrency guard ─────────────────────────────────────────────────────────

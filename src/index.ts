@@ -1,6 +1,9 @@
-const CACHE = "https://cache.nixos.org";
+const substituters = ["https://cache.nixos.org"];
+const trustedPublicKeys = [
+  "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=",
+];
 
-import { downloadFromCache } from "./download-nar.ts";
+import { downloadClosure } from "./download-nar.ts";
 
 const { spawn } = process.getBuiltinModule("node:child_process");
 const { join } = process.getBuiltinModule("node:path");
@@ -39,7 +42,7 @@ async function sh(statics: TemplateStringsArray, ...rest: string[]) {
   }
 }
 
-async function getBootNixPath() {
+async function getBootNixPath(): Promise<string> {
   const bootstrapString = (await readFile("flake.nix", "utf-8")).match(
     /"bootstrap-lix:({(?:[^"$\\]|\$(?!\{)|\\.)*)"/,
   );
@@ -56,7 +59,7 @@ async function getBootNixPath() {
     { arm64: "aarch64", x64: "x86_64" }[process.arch + ""] +
     "-" +
     process.platform;
-  return bootstrapJSON[currentSystem].split("/").at(-1);
+  return bootstrapJSON[currentSystem];
 }
 
 const BOOT_NIX = await getBootNixPath();
@@ -81,14 +84,18 @@ build-users-group =
 experimental-features = nix-command flakes
 bash-prompt-prefix = (nix:$name)\\040
 max-jobs = auto
-substituters = https://cache.nixos.org
-trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=\
+substituters = ${substituters.join(" ")}
+trusted-public-keys = ${trustedPublicKeys.join(" ")}\
 ${process.env.GITHUB_ACCESS_TOKEN ? "\naccess-tokens = github.com=" + process.env.GITHUB_ACCESS_TOKEN : ""}
 `,
 );
 
 // Copy BOOT_NIX's closure from CACHE
-const path = await downloadFromCache(CACHE, BOOT_NIX, true);
+const path = await downloadClosure(BOOT_NIX, {
+  skipReferences: true,
+  substituters,
+  trustedPublicKeys,
+});
 
 // Setup the default Nix profile
 const lixFromFlake =
