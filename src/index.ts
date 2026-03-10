@@ -42,7 +42,7 @@ async function sh(statics: TemplateStringsArray, ...rest: string[]) {
   }
 }
 
-async function getBootNixPath() {
+async function getBootNixPath(): Promise<string> {
   const bootstrapString = (await readFile("flake.nix", "utf-8")).match(
     /"bootstrap-lix:({(?:[^"$\\]|\$(?!\{)|\\.)*)"/,
   );
@@ -59,7 +59,7 @@ async function getBootNixPath() {
     { arm64: "aarch64", x64: "x86_64" }[process.arch + ""] +
     "-" +
     process.platform;
-  return bootstrapJSON[currentSystem].split("/").at(-1);
+  return bootstrapJSON[currentSystem];
 }
 
 const BOOT_NIX = await getBootNixPath();

@@ -10,8 +10,8 @@ const DECOMPRESS_METHODS = {
 };
 
 function cacheFileUrl(base: string, narInfo: NARInfo) {
-  if (/\w+:\/\//.test(narInfo.url!)) {
-    return narInfo.url!;
+  if (/\w+:\/\//.test(narInfo.url)) {
+    return narInfo.url;
   }
   return `${base}/${narInfo.url}`;
 }
@@ -27,11 +27,12 @@ export async function cacheGetFile(
 
 export async function cacheGetNARInfo(
   base: string,
-  hash: string,
+  path: string,
 ): Promise<NARInfo> {
+  const hash = path.split("/").at(-1)!.split("-")[0]!;
   const narInfoUrl = `${base}/${hash}.narinfo`;
   const narInfoText = await fetchOkText(narInfoUrl);
-  return parseNARInfo(narInfoText);
+  return parseNARInfo(narInfoText, path);
 }
 
 export async function cacheDecompressFile(

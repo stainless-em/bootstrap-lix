@@ -52,7 +52,7 @@ function* narReadPairs(
   const promise = narExpectString(reader, "(");
   if (!promise.sync) yield promise;
   while (true) {
-    let k;
+    let k: string | undefined;
     const promise = narReadString(reader).then((v) => {
       k = v;
     });

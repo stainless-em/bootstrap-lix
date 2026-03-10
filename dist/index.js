@@ -44,8 +44,17 @@ function narInfoVisitFields(narInfoText, handler) {
     handler(m[1], m[2]);
   }
 }
-function parseNARInfo(narInfoText) {
-  const narInfo = {
+var storePrefix = (s) => s.split("/").slice(0, -1).join("/");
+function assertNonNull(object) {
+  for (const k in object) {
+    if (object[k] === null || object[k] === void 0) {
+      throw new Error('expected key "' + k + '" to be present');
+    }
+  }
+  return { ...object };
+}
+function parseNARInfo(narInfoText, path2) {
+  const partialNARInfo = {
     path: null,
     url: null,
     compression: null,
@@ -55,51 +64,54 @@ function parseNARInfo(narInfoText) {
     narSize: null,
     references: [],
     deriver: null,
-    sigs: [],
-    ca: null
+    sigs: []
+    // ca: null,
   };
   narInfoVisitFields(narInfoText, (k, v) => {
     switch (k) {
       case "StorePath":
-        narInfo.path = v;
+        partialNARInfo.path = v;
         break;
       case "URL":
-        narInfo.url = v;
+        partialNARInfo.url = v;
         break;
       case "Compression":
-        narInfo.compression = v;
+        partialNARInfo.compression = v;
         break;
       case "FileHash":
-        narInfo.fileHash = v;
+        partialNARInfo.fileHash = v;
         break;
       case "FileSize":
-        narInfo.fileSize = +v;
+        partialNARInfo.fileSize = +v;
         break;
       case "NarHash":
-        narInfo.narHash = v;
+        partialNARInfo.narHash = v;
         break;
       case "NarSize":
-        narInfo.narSize = +v;
+        partialNARInfo.narSize = +v;
         break;
       case "References":
         if (v) {
-          narInfo.references.push(...v.split(" "));
+          partialNARInfo.references.push(...v.split(" "));
         }
         break;
       case "Deriver":
         if (v !== "unknown-deriver") {
-          narInfo.deriver = v;
+          partialNARInfo.deriver = v;
         }
         break;
       case "Sig":
-        narInfo.sigs.push(v);
+        partialNARInfo.sigs.push(v);
         break;
       case "CA":
-        narInfo.ca = v;
         break;
     }
   });
-  return narInfo;
+  const finalNARInfo = assertNonNull(partialNARInfo);
+  if (finalNARInfo.path !== path2) {
+    throw new Error("narinfo has incorrect path");
+  }
+  return finalNARInfo;
 }
 
 // src/xz.ts
@@ -292,10 +304,11 @@ async function cacheGetFile(base, narInfo) {
   const fileBuf = await fetchOk(fileUrl);
   return fileBuf.body;
 }
-async function cacheGetNARInfo(base, hash) {
+async function cacheGetNARInfo(base, path2) {
+  const hash = path2.split("/").at(-1).split("-")[0];
   const narInfoUrl = `${base}/${hash}.narinfo`;
   const narInfoText = await fetchOkText(narInfoUrl);
-  return parseNARInfo(narInfoText);
+  return parseNARInfo(narInfoText, path2);
 }
 async function cacheDecompressFile(fileBuf, narInfo) {
   const narBuf = await DECOMPRESS_METHODS[narInfo.compression](fileBuf);
@@ -682,7 +695,6 @@ var fromBase64 = (str) => {
     "Cannot decode base64 string; Expected `Buffer` or `atob` to be defined"
   );
 };
-var storePrefix = (s) => s.split("/").slice(0, -1).join("/");
 function fingerprint(n) {
   return "1;" + n.path + ";" + n.narHash + ";" + n.narSize + ";" + n.references.map((ref) => storePrefix(n.path) + "/" + ref).join(",");
 }
@@ -743,35 +755,31 @@ function decodeNixBase32(s) {
 // src/download-nar.ts
 var { createWriteStream } = process.getBuiltinModule("node:fs");
 var { createHash, timingSafeEqual } = process.getBuiltinModule("node:crypto");
-var { normalize, join } = process.getBuiltinModule("node:path");
+var { join } = process.getBuiltinModule("node:path");
 var { chmod, mkdir, stat, symlink, rename } = process.getBuiltinModule("node:fs/promises");
 var { Readable } = process.getBuiltinModule("node:stream");
 var { pipeline } = process.getBuiltinModule("node:stream/promises");
 var narPromises = /* @__PURE__ */ new Map();
-function downloadClosure(name, {
+function downloadClosure(path2, {
   skipReferences,
   substituters: substituters2,
   trustedPublicKeys: trustedPublicKeys2
 }) {
-  const hash = name.split("-")[0];
+  const hash = path2.split("/").at(-1).split("-")[0];
+  const storePath = storePrefix(path2);
   const cached = narPromises.get(hash);
   if (cached) return cached;
   const promise = (async () => {
     for (const cacheBase of substituters2) {
-      console.error(
-        "copying path '/nix/store/" + name + "' from '" + cacheBase + "'..."
-      );
+      console.error("copying path '" + path2 + "' from '" + cacheBase + "'...");
       let narInfo;
       try {
-        narInfo = await cacheGetNARInfo(cacheBase, hash);
-      } catch {
+        narInfo = await cacheGetNARInfo(cacheBase, path2);
+      } catch (e) {
+        console.warn(
+          "failed to copy '" + path2 + "' from '" + cacheBase + "': " + e
+        );
         continue;
-      }
-      if (narInfo.path !== normalize(narInfo.path)) {
-        throw new Error("narinfo path is not absolute");
-      }
-      if (narInfo.path.split("/").at(-1).split("-")[0] !== hash) {
-        throw new Error("narinfo has incorrect hash in path");
       }
       if (await verify(narInfo, trustedPublicKeys2)) {
         const deps = skipReferences ? Promise.resolve() : Promise.all(
@@ -801,9 +809,10 @@ function downloadClosure(name, {
             }
           })
         );
-        await mkdir("/nix/var/tmp", { recursive: true });
-        await mkdir("/nix/store", { recursive: true });
-        const stagePath = join("/nix/var/tmp", narInfo.path);
+        const nixTmp = join(storePath, "../var/tmp");
+        await mkdir(nixTmp, { recursive: true });
+        await mkdir(storePath, { recursive: true });
+        const stagePath = join(nixTmp, narInfo.path);
         for await (const file of readNar(narStream, stagePath)) {
           switch (file.type) {
             case "regular":
@@ -840,7 +849,7 @@ function downloadClosure(name, {
         );
       }
     }
-    throw new Error("no substituter had '/nix/store/" + name + "'");
+    throw new Error("no substituter had '" + path2 + "'");
   })();
   narPromises.set(hash, promise);
   return promise;
@@ -899,7 +908,7 @@ async function getBootNixPath() {
     )
   );
   const currentSystem = { arm64: "aarch64", x64: "x86_64" }[process.arch + ""] + "-" + process.platform;
-  return bootstrapJSON[currentSystem].split("/").at(-1);
+  return bootstrapJSON[currentSystem];
 }
 var BOOT_NIX = await getBootNixPath();
 var NIX_USER = userInfo().username;

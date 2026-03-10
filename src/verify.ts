@@ -1,4 +1,4 @@
-import type { NARInfo } from "./nar-info.ts";
+import { storePrefix, type NARInfo } from "./nar-info.ts";
 
 const fromBase64 = (str: string): Uint8Array<ArrayBuffer> => {
   if (typeof (globalThis as any).Buffer !== "undefined") {
@@ -20,18 +20,16 @@ const fromBase64 = (str: string): Uint8Array<ArrayBuffer> => {
   );
 };
 
-const storePrefix = (s: string) => s.split("/").slice(0, -1).join("/");
-
 function fingerprint(n: NARInfo): string {
   return (
     "1;" +
     n.path +
     ";" +
-    n.narHash! +
+    n.narHash +
     ";" +
     n.narSize +
     ";" +
-    n.references.map((ref) => storePrefix(n.path!) + "/" + ref).join(",")
+    n.references.map((ref) => storePrefix(n.path) + "/" + ref).join(",")
   );
 }
 

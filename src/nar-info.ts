@@ -2,7 +2,7 @@
  * Modified from nix-cache-view (c) wh0. License: MIT - https://github.com/wh0/nix-cache-view
  */
 
-export interface NARInfo {
+interface PartialNARInfo {
   path: null | string;
   url: null | string;
   compression: null | string;
@@ -11,7 +11,21 @@ export interface NARInfo {
   narHash: null | string;
   narSize: null | number;
   deriver: null | string;
-  ca: null | string;
+  // ca: null | string;
+  references: string[];
+  sigs: string[];
+}
+
+export interface NARInfo {
+  path: string;
+  url: string;
+  compression: string;
+  fileHash: string;
+  fileSize: number;
+  narHash: string;
+  narSize: number;
+  deriver: string;
+  // ca: string;
   references: string[];
   sigs: string[];
 }
@@ -27,8 +41,19 @@ function narInfoVisitFields(
   }
 }
 
-export function parseNARInfo(narInfoText: string) {
-  const narInfo: NARInfo = {
+export const storePrefix = (s: string) => s.split("/").slice(0, -1).join("/");
+
+function assertNonNull<T>(object: T): { [K in keyof T]: NonNullable<T[K]> } {
+  for (const k in object) {
+    if (object[k] === null || object[k] === undefined) {
+      throw new Error('expected key "' + k + '" to be present');
+    }
+  }
+  return { ...object } as any;
+}
+
+export function parseNARInfo(narInfoText: string, path: string): NARInfo {
+  const partialNARInfo: PartialNARInfo = {
     path: null,
     url: null,
     compression: null,
@@ -39,48 +64,52 @@ export function parseNARInfo(narInfoText: string) {
     references: [],
     deriver: null,
     sigs: [],
-    ca: null,
+    // ca: null,
   };
   narInfoVisitFields(narInfoText, (k, v) => {
     switch (k) {
       case "StorePath":
-        narInfo.path = v;
+        partialNARInfo.path = v;
         break;
       case "URL":
-        narInfo.url = v;
+        partialNARInfo.url = v;
         break;
       case "Compression":
-        narInfo.compression = v;
+        partialNARInfo.compression = v;
         break;
       case "FileHash":
-        narInfo.fileHash = v;
+        partialNARInfo.fileHash = v;
         break;
       case "FileSize":
-        narInfo.fileSize = +v;
+        partialNARInfo.fileSize = +v;
         break;
       case "NarHash":
-        narInfo.narHash = v;
+        partialNARInfo.narHash = v;
         break;
       case "NarSize":
-        narInfo.narSize = +v;
+        partialNARInfo.narSize = +v;
         break;
       case "References":
         if (v) {
-          narInfo.references.push(...v.split(" "));
+          partialNARInfo.references.push(...v.split(" "));
         }
         break;
       case "Deriver":
         if (v !== "unknown-deriver") {
-          narInfo.deriver = v;
+          partialNARInfo.deriver = v;
         }
         break;
       case "Sig":
-        narInfo.sigs.push(v);
+        partialNARInfo.sigs.push(v);
         break;
       case "CA":
-        narInfo.ca = v;
+        // partialNARInfo.ca = v;
         break;
     }
   });
-  return narInfo;
+  const finalNARInfo = assertNonNull(partialNARInfo);
+  if (finalNARInfo.path !== path) {
+    throw new Error("narinfo has incorrect path");
+  }
+  return finalNARInfo;
 }

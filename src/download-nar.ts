@@ -3,10 +3,11 @@ import { readNar } from "./nar.ts";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { verify } from "./verify.ts";
 import { decodeNixBase32 } from "./nix-base-32.ts";
+import { storePrefix } from "./nar-info.ts";
 
 const { createWriteStream } = process.getBuiltinModule("node:fs");
 const { createHash, timingSafeEqual } = process.getBuiltinModule("node:crypto");
-const { normalize, join } = process.getBuiltinModule("node:path");
+const { join } = process.getBuiltinModule("node:path");
 const { chmod, mkdir, stat, symlink, rename } =
   process.getBuiltinModule("node:fs/promises");
 const { Readable } = process.getBuiltinModule("node:stream");
@@ -14,7 +15,7 @@ const { pipeline } = process.getBuiltinModule("node:stream/promises");
 
 const narPromises = new Map<string, Promise<string>>();
 export function downloadClosure(
-  name: string,
+  path: string,
   {
     skipReferences,
     substituters,
@@ -25,30 +26,24 @@ export function downloadClosure(
     trustedPublicKeys: string[];
   },
 ): Promise<string> {
-  const hash = name.split("-")[0]!;
+  const hash = path.split("/").at(-1)!.split("-")[0]!;
+  const storePath = storePrefix(path);
 
   const cached = narPromises.get(hash);
   if (cached) return cached;
 
   const promise = (async (): Promise<string> => {
     for (const cacheBase of substituters) {
-      console.error(
-        "copying path '/nix/store/" + name + "' from '" + cacheBase + "'...",
-      );
+      console.error("copying path '" + path + "' from '" + cacheBase + "'...");
 
       let narInfo;
       try {
-        narInfo = await cacheGetNARInfo(cacheBase, hash);
-      } catch {
+        narInfo = await cacheGetNARInfo(cacheBase, path);
+      } catch (e) {
+        console.warn(
+          "failed to copy '" + path + "' from '" + cacheBase + "': " + e,
+        );
         continue;
-      }
-
-      if (narInfo.path !== normalize(narInfo.path!)) {
-        throw new Error("narinfo path is not absolute");
-      }
-
-      if (narInfo.path!.split("/").at(-1)!.split("-")[0] !== hash) {
-        throw new Error("narinfo has incorrect hash in path");
       }
 
       // verify narinfo signature
@@ -89,12 +84,13 @@ export function downloadClosure(
           }),
         );
 
-        await mkdir("/nix/var/tmp", { recursive: true });
-        await mkdir("/nix/store", { recursive: true });
+        const nixTmp = join(storePath, "../var/tmp");
+        await mkdir(nixTmp, { recursive: true });
+        await mkdir(storePath, { recursive: true });
 
         // stream nar contents to a staging folder since we can't
         // verify the nar hash until the whole nar is processed
-        const stagePath = join("/nix/var/tmp", narInfo.path!);
+        const stagePath = join(nixTmp, narInfo.path);
         for await (const file of readNar(narStream, stagePath)) {
           switch (file.type) {
             case "regular":
@@ -124,11 +120,11 @@ export function downloadClosure(
         // if the calculated hash matches the hash from the verified narinfo then we are safe
         // to move it into the real nix store!
         if (timingSafeEqual(expectedHash, narHasher.digest())) {
-          await rename(stagePath, narInfo.path!);
+          await rename(stagePath, narInfo.path);
 
           await deps;
 
-          return narInfo.path!;
+          return narInfo.path;
         } else {
           throw new Error("nar hash did not match narinfo");
         }
@@ -138,7 +134,7 @@ export function downloadClosure(
         );
       }
     }
-    throw new Error("no substituter had '/nix/store/" + name + "'");
+    throw new Error("no substituter had '" + path + "'");
   })();
 
   narPromises.set(hash, promise);
